@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Build outputs
+build/
+dist/
+*.spec.bak
+
+# Local configuration and editor files
+.env
+.vscode/
+.idea/
+*.user
+
+# OS files
+Thumbs.db
+Desktop.ini
