@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import shlex
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 import paramiko
@@ -53,8 +54,55 @@ class ConnectionSettings:
             raise ValueError("所选的 SSH 私钥文件不存在。")
 
 
+class RemoteBatchHasher:
+    """Calculate SHA-256 on Linux without downloading remote file contents."""
+
+    def __init__(self, client: paramiko.SSHClient, max_command_chars: int = 48_000) -> None:
+        self.client = client
+        self.max_command_chars = max_command_chars
+
+    def hash(self, paths: list[PurePosixPath]) -> dict[str, str]:
+        results: dict[str, str] = {}
+        for batch in self._batches(paths):
+            command = "sha256sum -z -- " + shlex.join([str(path) for path in batch])
+            _stdin, stdout, stderr = self.client.exec_command(command)
+            output = stdout.read()
+            error = stderr.read().decode("utf-8", errors="replace").strip()
+            exit_status = stdout.channel.recv_exit_status()
+            if exit_status != 0:
+                raise OSError(f"sha256sum 返回状态 {exit_status}：{error or '无错误详情'}")
+            for record in output.split(b"\x00"):
+                if not record:
+                    continue
+                if len(record) < 67:
+                    raise OSError("服务器返回了无法识别的 sha256sum 输出。")
+                digest = record[:64].decode("ascii")
+                if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest.lower()):
+                    raise OSError("服务器返回了无效的 SHA-256 摘要。")
+                path = record[66:].decode("utf-8", errors="surrogateescape")
+                results[path] = digest.lower()
+        return results
+
+    def _batches(self, paths: list[PurePosixPath]) -> Iterator[list[PurePosixPath]]:
+        batch: list[PurePosixPath] = []
+        length = 0
+        for path in paths:
+            path_length = len(shlex.quote(str(path))) + 1
+            if batch and length + path_length > self.max_command_chars:
+                yield batch
+                batch = []
+                length = 0
+            batch.append(path)
+            length += path_length
+        if batch:
+            yield batch
+
+
 @contextmanager
-def open_sftp(settings: ConnectionSettings, known_hosts: Path) -> Iterator[paramiko.SFTPClient]:
+def open_connection(
+    settings: ConnectionSettings,
+    known_hosts: Path,
+) -> Iterator[tuple[paramiko.SSHClient, paramiko.SFTPClient]]:
     settings.validate()
     known_hosts.parent.mkdir(parents=True, exist_ok=True)
     client = paramiko.SSHClient()
@@ -81,11 +129,17 @@ def open_sftp(settings: ConnectionSettings, known_hosts: Path) -> Iterator[param
         if settings.trust_on_first_use:
             client.save_host_keys(str(known_hosts))
         sftp = client.open_sftp()
-        yield sftp
+        yield client, sftp
     finally:
         if sftp is not None:
             sftp.close()
         client.close()
+
+
+@contextmanager
+def open_sftp(settings: ConnectionSettings, known_hosts: Path) -> Iterator[paramiko.SFTPClient]:
+    with open_connection(settings, known_hosts) as (_client, sftp):
+        yield sftp
 
 
 def test_connection(settings: ConnectionSettings, known_hosts: Path) -> str:

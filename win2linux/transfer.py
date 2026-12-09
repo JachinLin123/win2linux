@@ -130,10 +130,12 @@ class UploadService:
         sftp: Any,
         event_handler: EventHandler | None = None,
         cancel_event: threading.Event | None = None,
+        remote_hasher: Callable[[list[PurePosixPath]], dict[str, str]] | None = None,
     ) -> None:
         self.sftp = sftp
         self.event_handler = event_handler or (lambda _event, _data: None)
         self.cancel_event = cancel_event or threading.Event()
+        self.remote_hasher = remote_hasher
         self.completed_bytes = 0
 
     def _emit(self, event: str, **data: Any) -> None:
@@ -164,11 +166,15 @@ class UploadService:
                 self._check_cancelled()
                 self.mkdir_p(directory)
 
+            comparisons = self._preflight(plan.files)
             for item in plan.files:
                 self._check_cancelled()
                 self._emit("file_started", local=str(item.local_path), remote=str(item.remote_path), size=item.size)
                 try:
-                    exists, identical = self._compare(item)
+                    result = comparisons[item.remote_path]
+                    if isinstance(result, Exception):
+                        raise result
+                    exists, identical = result
                     if identical:
                         stats.skipped += 1
                         self.completed_bytes += item.size
@@ -217,18 +223,52 @@ class UploadService:
         self._emit("finished", stats=asdict(stats), total_bytes=total_bytes, done_bytes=self.completed_bytes)
         return stats
 
-    def _compare(self, item: SourceFile) -> tuple[bool, bool]:
-        try:
-            remote_stat = self.sftp.stat(str(item.remote_path))
-        except OSError as exc:
-            if _is_missing(exc):
-                return False, False
-            raise
-        if not stat.S_ISREG(remote_stat.st_mode):
-            raise OSError(f"远端目标不是普通文件：{item.remote_path}")
-        if remote_stat.st_size != item.size:
-            return True, False
-        return True, sha256_local(item.local_path) == sha256_remote(self.sftp, item.remote_path)
+    def _preflight(self, files: list[SourceFile]) -> dict[PurePosixPath, tuple[bool, bool] | Exception]:
+        results: dict[PurePosixPath, tuple[bool, bool] | Exception] = {}
+        pending: list[SourceFile] = []
+
+        for item in files:
+            self._check_cancelled()
+            try:
+                remote_stat = self.sftp.stat(str(item.remote_path))
+                if not stat.S_ISREG(remote_stat.st_mode):
+                    raise OSError(f"远端目标不是普通文件：{item.remote_path}")
+                if remote_stat.st_size != item.size:
+                    results[item.remote_path] = (True, False)
+                elif item.size == 0:
+                    results[item.remote_path] = (True, True)
+                else:
+                    pending.append(item)
+            except OSError as exc:
+                if _is_missing(exc):
+                    results[item.remote_path] = (False, False)
+                else:
+                    results[item.remote_path] = exc
+            except Exception as exc:
+                results[item.remote_path] = exc
+
+        if not pending:
+            return results
+
+        self._emit("check_started", total=len(pending))
+        remote_hashes: dict[str, str] = {}
+        if self.remote_hasher is not None:
+            try:
+                remote_hashes = self.remote_hasher([item.remote_path for item in pending])
+            except Exception as exc:
+                self._emit("warning", message=f"服务器端批量校验不可用，改用兼容模式（{exc}）")
+
+        for index, item in enumerate(pending, start=1):
+            self._check_cancelled()
+            try:
+                remote_digest = remote_hashes.get(str(item.remote_path))
+                if remote_digest is None:
+                    remote_digest = sha256_remote(self.sftp, item.remote_path)
+                results[item.remote_path] = (True, sha256_local(item.local_path) == remote_digest)
+            except Exception as exc:
+                results[item.remote_path] = exc
+            self._emit("check_progress", current=index, total=len(pending), remote=str(item.remote_path))
+        return results
 
     def _upload_one(self, item: SourceFile) -> None:
         self.mkdir_p(item.remote_path.parent)

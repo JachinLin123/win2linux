@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import stat
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from win2linux.transfer import UploadService, discover_sources, normalize_remote_root
 
@@ -137,6 +138,36 @@ class TransferTests(unittest.TestCase):
         sftp.files["/uploads/empty.bin"] = b""
         stats = UploadService(sftp).run([local], "/uploads")
         self.assertEqual(stats.skipped, 1)
+
+    def test_server_side_batch_hashing_avoids_sftp_file_reads(self) -> None:
+        first = self.make_file("first.js", b"same")
+        second = self.make_file("second.js", b"same")
+        sftp = FakeSFTP()
+        sftp.files["/uploads/first.js"] = b"same"
+        sftp.files["/uploads/second.js"] = b"same"
+        digest = hashlib.sha256(b"same").hexdigest()
+        hasher = Mock(return_value={
+            "/uploads/first.js": digest,
+            "/uploads/second.js": digest,
+        })
+        with patch("win2linux.transfer.sha256_remote", side_effect=AssertionError("SFTP read was used")):
+            stats = UploadService(sftp, remote_hasher=hasher).run([first, second], "/uploads")
+        self.assertEqual(stats.skipped, 2)
+        hasher.assert_called_once_with([
+            PurePosixPath("/uploads/first.js"),
+            PurePosixPath("/uploads/second.js"),
+        ])
+
+    def test_unsupported_server_hashing_falls_back_to_sftp(self) -> None:
+        local = self.make_file("same.js", b"same")
+        sftp = FakeSFTP()
+        sftp.files["/uploads/same.js"] = b"same"
+        hasher = Mock(side_effect=OSError("sha256sum unavailable"))
+        events = []
+        service = UploadService(sftp, lambda event, data: events.append(event), remote_hasher=hasher)
+        stats = service.run([local], "/uploads")
+        self.assertEqual(stats.skipped, 1)
+        self.assertIn("warning", events)
 
     def test_remote_root_must_be_absolute(self) -> None:
         with self.assertRaises(ValueError):

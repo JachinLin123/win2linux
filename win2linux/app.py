@@ -10,7 +10,7 @@ from typing import Any
 
 from . import __version__
 from .config import AppConfig, ConfigStore
-from .ssh import ConnectionSettings, open_sftp, test_connection
+from .ssh import ConnectionSettings, RemoteBatchHasher, open_connection, test_connection
 from .transfer import UploadService
 
 
@@ -311,9 +311,10 @@ class Win2LinuxApp:
 
     def _upload_worker(self, settings: ConnectionSettings, sources: list[str], conflict_action: str) -> None:
         try:
-            with open_sftp(settings, self.known_hosts) as sftp:
+            with open_connection(settings, self.known_hosts) as (client, sftp):
                 self.events.put(("connected", {"host": settings.host}))
-                service = UploadService(sftp, self._emit, self.cancel_event)
+                hasher = RemoteBatchHasher(client)
+                service = UploadService(sftp, self._emit, self.cancel_event, remote_hasher=hasher.hash)
                 service.run(sources, settings.remote_dir, conflict_action)
         except Exception as exc:
             self.events.put(("fatal", {"message": f"上传终止：{exc}"}))
@@ -342,6 +343,11 @@ class Win2LinuxApp:
                 f"发现 {data['files']} 个文件、{data['directories']} 个目录，共 {human_size(self.total_bytes)}"
             )
             self._append_log(self.status_var.get())
+        elif event == "check_started":
+            self.status_var.set(f"正在服务器端校验 {data['total']} 个同名文件…")
+            self._append_log(self.status_var.get())
+        elif event == "check_progress":
+            self.status_var.set(f"重复校验：{data['current']} / {data['total']}")
         elif event == "file_started":
             self.status_var.set(f"正在处理：{data['remote']}")
         elif event == "file_progress":
