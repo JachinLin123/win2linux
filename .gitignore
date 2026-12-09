@@ -6,7 +6,7 @@ __pycache__/
 
 # Build outputs
 build/
-dist/
+dist*/
 *.spec.bak
 
 # Local configuration and editor files

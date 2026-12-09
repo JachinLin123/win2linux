@@ -3,7 +3,7 @@
 一个使用 Python / Tkinter 编写的 Windows 图形界面 SFTP 上传工具。可将一个或多个文件、整个目录上传到 Linux 的指定目录，并在上传前进行内容查重。
 
 - 项目地址：https://github.com/JachinLin123/win2linux
-- Windows 下载：https://github.com/JachinLin123/win2linux/releases/download/v1.0.0/Win2Linux.exe
+- Windows 下载：https://github.com/JachinLin123/win2linux/releases/latest/download/Win2Linux.exe
 
 ## 功能
 

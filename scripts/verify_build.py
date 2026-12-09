@@ -3,13 +3,14 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 
 def main() -> None:
     workspace = Path(__file__).resolve().parents[1]
-    executable = workspace / "dist" / "Win2Linux.exe"
+    executable = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else workspace / "dist" / "Win2Linux.exe"
     if not executable.is_file():
         raise SystemExit(f"Executable not found: {executable}")
 

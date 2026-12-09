@@ -75,7 +75,7 @@ def open_sftp(settings: ConnectionSettings, known_hosts: Path) -> Iterator[param
             timeout=15,
             banner_timeout=20,
             auth_timeout=20,
-            look_for_agent=True,
+            look_for_keys=True,
             allow_agent=True,
         )
         if settings.trust_on_first_use:
